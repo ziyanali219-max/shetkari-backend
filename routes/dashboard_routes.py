@@ -5,11 +5,29 @@ from models import Student
 
 dashboard_bp = Blueprint("dashboard_bp", __name__, url_prefix="/api")
 
+MAX_DASHBOARD_USERS = 50
+
 
 def mark_user_online(user):
     user.last_login_at = datetime.utcnow()
     user.is_online = True
     db.session.commit()
+
+
+def _enforce_fifo_limit(max_items=MAX_DASHBOARD_USERS):
+    """Keep at most `max_items` newest records; remove oldest entries beyond the limit."""
+    total_count = Student.query.count()
+    if total_count <= max_items:
+        return
+
+    excess = total_count - max_items
+    oldest_users = (
+        Student.query.order_by(Student.last_login_at.asc(), Student.id.asc())
+        .limit(excess)
+        .all()
+    )
+    for old_user in oldest_users:
+        db.session.delete(old_user)
 
 
 @dashboard_bp.route("/dashboard/login", methods=["POST"])
@@ -21,6 +39,7 @@ def dashboard_login():
     if not name:
         return jsonify({"error": "Name is required"}), 400
 
+    now = datetime.utcnow()
     user = None
     if phone:
         user = Student.query.filter_by(phone=phone).first()
@@ -30,15 +49,18 @@ def dashboard_login():
             name=name,
             phone=phone or None,
             is_online=True,
-            last_login_at=datetime.utcnow(),
+            last_login_at=now,
         )
         db.session.add(user)
     else:
         user.name = name
         user.is_online = True
-        user.last_login_at = datetime.utcnow()
+        user.last_login_at = now
 
+    db.session.flush()
+    _enforce_fifo_limit(MAX_DASHBOARD_USERS)
     db.session.commit()
+
     return jsonify({"status": "ok", "id": user.id, "name": user.name}), 200
 
 
@@ -47,7 +69,7 @@ def get_recent_users():
     users = (
         Student.query.filter(Student.name.isnot(None), Student.name != "")
         .order_by(Student.last_login_at.desc(), Student.id.desc())
-        .limit(50)
+        .limit(MAX_DASHBOARD_USERS)
         .all()
     )
 
